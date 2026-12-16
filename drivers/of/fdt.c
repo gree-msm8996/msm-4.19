@@ -26,7 +26,6 @@
 #include <linux/serial_core.h>
 #include <linux/sysfs.h>
 #include <linux/random.h>
-#include <linux/gree_efb.h>
 
 #include <asm/setup.h>  /* for COMMAND_LINE_SIZE */
 #include <asm/page.h>
@@ -1009,23 +1008,14 @@ static void __init early_init_dt_check_for_initrd(unsigned long node)
 	pr_debug("Looking for initrd properties... ");
 
 	prop = of_get_flat_dt_prop(node, "linux,initrd-start", &len);
-	if (!prop) {
-		gree_efb_dbg_mark(120, 0xdead0001, 0);
+	if (!prop)
 		return;
-	}
-	{
-		int len_start = len;
-		start = of_read_number(prop, len/4);
+	start = of_read_number(prop, len/4);
 
-		prop = of_get_flat_dt_prop(node, "linux,initrd-end", &len);
-		if (!prop) {
-			gree_efb_dbg_mark(120, start, 0xdead0002);
-			return;
-		}
-		end = of_read_number(prop, len/4);
-		gree_efb_dbg_mark(120, start, end);
-		gree_efb_dbg_mark(121, len_start, len);
-	}
+	prop = of_get_flat_dt_prop(node, "linux,initrd-end", &len);
+	if (!prop)
+		return;
+	end = of_read_number(prop, len/4);
 
 	__early_init_dt_declare_initrd(start, end);
 

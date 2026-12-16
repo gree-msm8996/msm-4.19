@@ -76,7 +76,7 @@ CONFIG_SETEND_EMULATION=y
 CONFIG_ARM64_SW_TTBR0_PAN=y
 # CONFIG_ARM64_VHE is not set
 # CONFIG_RANDOMIZE_BASE is not set
-CONFIG_CMDLINE="console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom user_debug=31 msm_rtb.filter=0x237 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 cma=32M@0-0xffffffff androidboot.selinux=permissive firmware_class.path=/system/etc/firmware androidboot.boot_devices=soc/624000.ufshc clk_ignore_unused cgroup_disable=pressure panic_on_oops=1 initcall_debug"
+CONFIG_CMDLINE="androidboot.hardware=qcom user_debug=31 msm_rtb.filter=0x237 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 cma=32M@0-0xffffffff androidboot.selinux=permissive firmware_class.path=/system/etc/firmware androidboot.boot_devices=soc/624000.ufshc clk_ignore_unused cgroup_disable=pressure"
 CONFIG_CMDLINE_EXTEND=y
 CONFIG_COMPAT=y
 CONFIG_PM_WAKELOCKS=y
@@ -847,7 +847,7 @@ CONFIG_VT_HW_CONSOLE_BINDING=y
 CONFIG_DUMMY_CONSOLE=y
 CONFIG_FRAMEBUFFER_CONSOLE=y
 CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY=y
-CONFIG_GREE_EARLY_FB=y
+CONFIG_GREE_DTB=y
 
 # 对照 mi8937/msm8937-perf_defconfig 补齐的必备项（TWRP/用户态）
 CONFIG_DEVTMPFS=y

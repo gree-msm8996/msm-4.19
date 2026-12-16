@@ -29,8 +29,6 @@
 #include <linux/bootmem.h>
 #include <linux/screen_info.h>
 #include <linux/init.h>
-#include <linux/gree_efb.h>
-#include <asm/early_ioremap.h>
 #include <linux/kexec.h>
 #include <linux/root_dev.h>
 #include <linux/cpu.h>
@@ -46,6 +44,7 @@
 #include <linux/mm.h>
 
 #include <asm/acpi.h>
+#include <asm/early_ioremap.h>
 #include <asm/fixmap.h>
 #include <asm/cpu.h>
 #include <asm/cputype.h>
@@ -195,51 +194,6 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
-/*
- * Debug: classify why fixmap_remap_fdt() might reject the device tree that the
- * bootloader handed us.  Each failing test shows up as its own band.
- */
-/*
- * Gree G0245D: LK does not hand us a usable FDT pointer for our hot booted
- * image, so look for one ourselves.  A scan of the first 32 MB of RAM for the
- * FDT magic is dirt cheap this early and turns "invalid device tree blob" into
- * a normal boot.
- */
-#define GREE_FDT_HUNT_START	0x80000000UL
-#define GREE_FDT_HUNT_END	0x82000000UL
-
-static phys_addr_t __init gree_fdt_hunt(void)
-{
-	phys_addr_t base;
-
-	for (base = GREE_FDT_HUNT_START; base < GREE_FDT_HUNT_END;
-	     base += PAGE_SIZE) {
-		void __iomem *p = early_ioremap(base, PAGE_SIZE * 2);
-		int i;
-
-		if (!p)
-			return 0;
-		for (i = 0; i + 40 < PAGE_SIZE; i++) {
-			u32 ts, ver, last;
-
-			if (readb(p + i) != 0xd0 || readb(p + i + 1) != 0x0d ||
-			    readb(p + i + 2) != 0xfe || readb(p + i + 3) != 0xed)
-				continue;
-			ts = swab32(readl(p + i + 4));
-			ver = swab32(readl(p + i + 20));
-			last = swab32(readl(p + i + 24));
-			if (ts < 0x1000 || ts > 0x200000)
-				continue;
-			if (ver < 16 || ver > 20 || last != 16)
-				continue;
-			early_iounmap(p, PAGE_SIZE * 2);
-			return base + i;
-		}
-		early_iounmap(p, PAGE_SIZE * 2);
-	}
-	return 0;
-}
-
 static bool __init gree_fdt_magic_ok(phys_addr_t dt_phys)
 {
 	void __iomem *p;
@@ -256,111 +210,26 @@ static bool __init gree_fdt_magic_ok(phys_addr_t dt_phys)
 	return ok;
 }
 
-static void __init gree_efb_dt_probe(phys_addr_t dt_phys)
-{
-	void __iomem *p;
-	u32 magic, totalsize;
-	unsigned int off;
-
-	if (!dt_phys) {
-		gree_efb_dt_result(0, 0);
-		gree_efb_mark_early(20);
-		return;
-	}
-	if (dt_phys & 7)
-		gree_efb_mark_early(21);	/* not 8 byte aligned */
-	if (dt_phys & 3)
-		return;				/* cannot read it safely */
-
-	off = dt_phys & ~PAGE_MASK;
-	p = early_ioremap(dt_phys & PAGE_MASK, PAGE_SIZE * 2);
-	if (!p)
-		return;
-	magic = readl(p + off);
-	gree_efb_dt_result(dt_phys, magic);
-	gree_efb_mark_early(22);		/* we could map it */
-
-	if (magic != 0xd00dfeed) {
-		gree_efb_mark_early(23);	/* not an FDT after all */
-		early_iounmap(p, PAGE_SIZE * 2);
-		return;
-	}
-	totalsize = readl(p + off + 4);
-	if (totalsize > 2 * 1024 * 1024)
-		gree_efb_mark_early(24);	/* bigger than MAX_FDT_SIZE */
-	else
-		gree_efb_mark_early(25);	/* all checks pass */
-
-	early_iounmap(p, PAGE_SIZE * 2);
-}
-
-/* oops/panic 时把 .bss（含 printk 环形缓冲）整体清出 cache，
- * 这样经 EDL 冷读 RAM 能拿到完整的 oops 文本（pc/lr/Call trace）。 */
-static int gree_panic_flush(struct notifier_block *nb, unsigned long val, void *v)
-{
-	extern char __bss_start[], __bss_stop[];
-
-	__clean_dcache_area_poc(__bss_start,
-				(size_t)(__bss_stop - __bss_start));
-	return NOTIFY_DONE;
-}
-
-static struct notifier_block gree_panic_nb = {
-	.notifier_call = gree_panic_flush,
-};
-
-/*
- * GREEK breadcrumb：打印后立即把 printk 环形缓冲清出 cache，
- * 这样即使在内核半途死掉、经 EDL 冷读 RAM，也能拿到完整日志。
- */
-void gree_bc(int n)
-{
-	extern char __bss_start[], __bss_stop[];
-
-	pr_info("GREEK bc%d\n", n);
-	__clean_dcache_area_poc(__bss_start,
-				(size_t)(__bss_stop - __bss_start));
-}
-
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size;
 	void *dt_virt;
 	const char *name;
 
-	gree_efb_mark_early(6);
-	gree_efb_dt_probe(dt_phys);
-
 	/*
-	 * LK hands us 0x80000000 with nothing in it when the image is hot
-	 * booted, so fall back to the blob compiled into the image itself.
+	 * Prefer the FDT handed over by LK (it carries the chosen initrd
+	 * properties).  Fall back to the board DTB embedded in the image.
 	 */
 	if (!gree_fdt_magic_ok(dt_phys)) {
-		phys_addr_t found = __pa_symbol(__gree_dtb_start);
-
-		if (gree_fdt_magic_ok(found)) {
-			gree_efb_mark_early(30);
-		} else {
-			found = gree_fdt_hunt();
-			gree_efb_mark_early(found ? 30 : 31);
-		}
-		if (found) {
-			dt_phys = found;
-			__fdt_pointer = found;
-			gree_efb_dt_result(found, 0xd00dfeed);
-		}
+		dt_phys = __pa_symbol(__gree_dtb_start);
+		__fdt_pointer = dt_phys;
 	}
 
 	dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
-	gree_efb_mark_early(dt_virt ? 7 : 9);
-	if (dt_virt)
-		gree_efb_dump_bits(480, (u32)size);
-
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
 
 	if (!dt_virt || !early_init_dt_scan(dt_virt)) {
-		gree_efb_mark_early(dt_virt ? 11 : 9);
 		pr_crit("\n"
 			"Error: invalid device tree blob at physical address %pa (virtual address 0x%p)\n"
 			"The dtb must be 8-byte aligned and must not exceed 2 MB in size\n"
@@ -370,7 +239,6 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 		while (true)
 			cpu_relax();
 	}
-	gree_efb_mark_early(8);
 
 	/* Early fixups are done, map the FDT as read-only now */
 	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
@@ -468,26 +336,17 @@ void __init setup_arch(char **cmdline_p)
 
 	*cmdline_p = boot_command_line;
 
-	atomic_notifier_chain_register(&panic_notifier_list, &gree_panic_nb);
-	gree_bc(10);
 	early_fixmap_init();
-	gree_bc(11);
 	early_ioremap_init();
-	gree_bc(12);
-	gree_efb_init_early();
 
 	setup_machine_fdt(__fdt_pointer);
-	gree_bc(40);
-	gree_efb_mark_early(1);
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
 	 * cpufeature code and early parameters.
 	 */
 	jump_label_init();
-	gree_bc(41);
 	parse_early_param();
-	gree_bc(42);
 
 	/*
 	 * Unmask asynchronous aborts and fiq after bringing up possible
@@ -504,24 +363,9 @@ void __init setup_arch(char **cmdline_p)
 
 	xen_early_init();
 	efi_init();
-	gree_bc(43);
 	arm64_memblock_init();
-	gree_bc(44);
-	gree_efb_mark_early(2);
 
-	gree_bc(45);
 	paging_init();
-	gree_bc(46);
-	gree_efb_linear_ready();
-	gree_efb_mark(3);
-
-	/* ramdisk sanity: LK 有时并不按 header 的 ramdisk_addr 落盘 */
-	{
-		u32 *rd = (u32 *)__va(0x91800000UL);
-
-		pr_info("GREE initrd@0x91800000: %08x %08x %08x %08x\n",
-			rd[0], rd[1], rd[2], rd[3]);
-	}
 
 	acpi_table_upgrade();
 
@@ -530,30 +374,22 @@ void __init setup_arch(char **cmdline_p)
 
 	if (acpi_disabled)
 		unflatten_device_tree();
-	gree_bc(62);
 
-	gree_bc(63);
 	bootmem_init();
-	gree_bc(64);
-	gree_efb_mark(4);
 
 	kasan_init();
 
 	request_standard_resources();
-	gree_bc(60);
 
 	early_ioremap_reset();
-	gree_efb_mark(5);
 
 	if (acpi_disabled)
 		psci_dt_init();
 	else
 		psci_acpi_init();
-	gree_bc(65);
 
 	cpu_read_bootcpu_ops();
 	smp_init_cpus();
-	gree_bc(66);
 	smp_build_mpidr_hash();
 
 	/* Init percpu seeds for random tags after cpus are set up. */

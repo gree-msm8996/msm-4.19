@@ -24,7 +24,6 @@
 #include <linux/delay.h>
 #include <linux/ioport.h>
 #include <linux/init.h>
-#include <linux/gree_efb.h>
 #include <linux/initrd.h>
 #include <linux/bootmem.h>
 #include <linux/acpi.h>
@@ -400,7 +399,6 @@ static noinline void __ref rest_init(void)
 	struct task_struct *tsk;
 	int pid;
 
-	gree_efb_mark(11);
 	rcu_scheduler_starting();
 	/*
 	 * We need to spawn init first so that it obtains pid 1, however
@@ -558,33 +556,16 @@ static void __init mm_init(void)
 	pti_init();
 }
 
-/*
- * Gree G0245D debug: start_kernel() runs its first steps before any console
- * exists, so a hang there is completely silent.  The printk ring buffer in
- * .bss survives in DRAM, so breadcrumbs left here can be read back later from
- * an EDL RAM dump (__log_buf lives at a fixed offset from _text).
- */
-static void __init gree_kmark(int n)
-{
-	extern void gree_bc(int n);
-
-	gree_bc(n);
-}
-
 asmlinkage __visible void __init start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
 
 	set_task_stack_end_magic(&init_task);
-	gree_kmark(1);
 	smp_setup_processor_id();
-	gree_kmark(2);
 	debug_objects_early_init();
-	gree_kmark(3);
 
 	cgroup_init_early();
-	gree_kmark(4);
 
 	local_irq_disable();
 	early_boot_irqs_disabled = true;
@@ -594,13 +575,9 @@ asmlinkage __visible void __init start_kernel(void)
 	 * enable them.
 	 */
 	boot_cpu_init();
-	gree_kmark(5);
 	page_address_init();
-	gree_kmark(6);
 	pr_notice("%s", linux_banner);
-	gree_kmark(7);
 	setup_arch(&command_line);
-	gree_kmark(8);
 	mm_init_cpumask(&init_mm);
 	setup_command_line(command_line);
 	setup_nr_cpu_ids();
@@ -630,12 +607,8 @@ asmlinkage __visible void __init start_kernel(void)
 	setup_log_buf(0);
 	vfs_caches_init_early();
 	sort_main_extable();
-	gree_bc(70);
 	trap_init();
-	gree_bc(71);
 	mm_init();
-	gree_bc(72);
-	gree_efb_mark(10);
 
 	ftrace_init();
 
@@ -647,9 +620,7 @@ asmlinkage __visible void __init start_kernel(void)
 	 * timer interrupt). Full topology setup happens at smp_init()
 	 * time - but meanwhile we still have a functioning scheduler.
 	 */
-	gree_bc(73);
 	sched_init();
-	gree_bc(74);
 	/*
 	 * Disable preemption - early bootup scheduling is extremely
 	 * fragile until we cpu_idle() for the first time.
@@ -721,9 +692,7 @@ asmlinkage __visible void __init start_kernel(void)
 	 * we've done PCI setups etc, and console_init() must be aware of
 	 * this. But we do want output early, in case something goes wrong.
 	 */
-	gree_bc(75);
 	console_init();
-	gree_bc(76);
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
@@ -890,9 +859,7 @@ trace_initcall_start_cb(void *data, initcall_t fn)
 {
 	ktime_t *calltime = (ktime_t *)data;
 
-	gree_efb_dbg_mark(70, (u64)(unsigned long)fn, (((u64)smp_processor_id() << 32) | (u32)jiffies));
 	printk(KERN_DEBUG "calling  %pF @ %i\n", fn, task_pid_nr(current));
-	gree_efb_dbg_mark(71, 1, (((u64)smp_processor_id() << 32) | (u32)jiffies));
 	*calltime = ktime_get();
 }
 
@@ -946,20 +913,12 @@ int __init_or_module do_one_initcall(initcall_t fn)
 	char msgbuf[64];
 	int ret;
 
-	gree_efb_dbg_mark(64, (u64)(unsigned long)fn, (((u64)smp_processor_id() << 32) | (u32)jiffies));
-	if (initcall_blacklisted(fn)) {
-		gree_efb_dbg_mark(65, 0xbad, (((u64)smp_processor_id() << 32) | (u32)jiffies));
+	if (initcall_blacklisted(fn))
 		return -EPERM;
-	}
-	gree_efb_dbg_mark(65, 1, (((u64)smp_processor_id() << 32) | (u32)jiffies));
 
 	do_trace_initcall_start(fn);
-	gree_efb_dbg_mark(66, 1, (((u64)smp_processor_id() << 32) | (u32)jiffies));
 	ret = fn();
-	gree_efb_tick();
-	gree_efb_dbg_mark(67, (u64)(s64)ret, (((u64)smp_processor_id() << 32) | (u32)jiffies));
 	do_trace_initcall_finish(fn, ret);
-	gree_efb_dbg_mark(68, 1, (((u64)smp_processor_id() << 32) | (u32)jiffies));
 
 	msgbuf[0] = 0;
 
@@ -974,7 +933,6 @@ int __init_or_module do_one_initcall(initcall_t fn)
 	WARN(msgbuf[0], "initcall %pF returned with %s\n", fn, msgbuf);
 
 	add_latent_entropy();
-	gree_efb_dbg_mark(69, 1, (((u64)smp_processor_id() << 32) | (u32)jiffies));
 	return ret;
 }
 
@@ -1018,37 +976,24 @@ static void __init do_initcall_level(int level)
 {
 	initcall_entry_t *fn;
 
-	gree_efb_dbg_mark(96, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
 	strcpy(initcall_command_line, saved_command_line);
-	gree_efb_dbg_mark(97, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
 	parse_args(initcall_level_names[level],
 		   initcall_command_line, __start___param,
 		   __stop___param - __start___param,
 		   level, level,
 		   NULL, &repair_env_string);
-	gree_efb_dbg_mark(98, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
 
 	trace_initcall_level(initcall_level_names[level]);
-	gree_efb_dbg_mark(99, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
-	for (fn = initcall_levels[level]; fn < initcall_levels[level+1]; fn++) {
-		gree_efb_dbg_mark(63, (u64)(unsigned long)initcall_from_entry(fn), (((u64)smp_processor_id() << 32) | (u32)jiffies));
+	for (fn = initcall_levels[level]; fn < initcall_levels[level+1]; fn++)
 		do_one_initcall(initcall_from_entry(fn));
-		gree_efb_dbg_mark(63, 0, (((u64)smp_processor_id() << 32) | (u32)jiffies));
-	}
-	gree_efb_dbg_mark(100, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
 }
 
 static void __init do_initcalls(void)
 {
 	int level;
 
-	for (level = 0; level < ARRAY_SIZE(initcall_levels) - 1; level++) {
-		gree_efb_dbg_mark(101, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
+	for (level = 0; level < ARRAY_SIZE(initcall_levels) - 1; level++)
 		do_initcall_level(level);
-		gree_efb_dbg_mark(102, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
-		gree_efb_mark(20 + level);
-		gree_efb_dbg_mark(106, (u64)level, ((u64)smp_processor_id() << 32) | (u32)jiffies);
-	}
 }
 
 /*
@@ -1066,8 +1011,6 @@ static void __init do_basic_setup(void)
 	init_irq_proc();
 	do_ctors();
 	usermodehelper_enable();
-	gree_efb_dbg_mark(112, (u64)jiffies, ((u64)smp_processor_id() << 32));
-	gree_efb_dbg_mark(113, (u64)jiffies, ((u64)smp_processor_id() << 32));
 	do_initcalls();
 }
 
@@ -1153,7 +1096,6 @@ static int __ref kernel_init(void *unused)
 	int ret;
 
 	kernel_init_freeable();
-	gree_efb_mark(12);
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
 	ftrace_free_init_mem();

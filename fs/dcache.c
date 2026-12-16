@@ -2528,19 +2528,10 @@ void __d_lookup_done(struct dentry *dentry)
 {
 	struct hlist_bl_head *b = in_lookup_hash(dentry->d_parent,
 						 dentry->d_name.hash);
-	static int gree_dld;
-	if (gree_dld++ < 80)
-		pr_info("GREEDLD enter dentry=%p hash=%x\n", dentry, dentry->d_name.hash);
 	hlist_bl_lock(b);
-	if (gree_dld <= 80)
-		pr_info("GREEDLD locked dentry=%p d_wait=%p\n", dentry, dentry->d_wait);
 	dentry->d_flags &= ~DCACHE_PAR_LOOKUP;
 	__hlist_bl_del(&dentry->d_u.d_in_lookup_hash);
-	if (gree_dld <= 80)
-		pr_info("GREEDLD wake dentry=%p\n", dentry);
 	wake_up_all(dentry->d_wait);
-	if (gree_dld <= 80)
-		pr_info("GREEDLD woke dentry=%p\n", dentry);
 	dentry->d_wait = NULL;
 	hlist_bl_unlock(b);
 	INIT_HLIST_NODE(&dentry->d_u.d_alias);

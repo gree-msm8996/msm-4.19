@@ -1977,8 +1977,6 @@ event_create_dir(struct dentry *parent, struct trace_event_file *file)
 		d_events = parent;
 
 	name = trace_event_name(call);
-	if (strncmp(name, "sched_", 6) == 0 || 1)
-		pr_info("GREEEV %s\n", name);
 	file->dir = tracefs_create_dir(name, d_events);
 	if (!file->dir) {
 		pr_warn("Could not create tracefs '%s' directory\n", name);

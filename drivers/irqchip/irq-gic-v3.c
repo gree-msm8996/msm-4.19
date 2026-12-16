@@ -28,7 +28,6 @@
 #include <linux/of_irq.h>
 #include <linux/percpu.h>
 #include <linux/slab.h>
-#include <linux/gree_efb.h>
 #include <linux/msm_rtb.h>
 #include <linux/wakeup_reason.h>
 
@@ -41,12 +40,6 @@
 #include <asm/exception.h>
 #include <asm/smp_plat.h>
 #include <asm/virt.h>
-#include <asm/timex.h>
-
-/* ---- GREE bring-up 打点（定位 GICv3 初始化挂死点，bring-up 结束后删除） ---- */
-extern void gree_bc(int n);
-#define GREE_BC(n)	gee_bc_call(n)
-static inline void gee_bc_call(int n) { gree_bc(n); }
 
 #include <linux/syscore_ops.h>
 
@@ -147,44 +140,11 @@ static u64 __maybe_unused gic_read_iar(void)
 static void gic_enable_redist(bool enable)
 {
 	/*
-	 * G0245D (MSM8996): 4.4 vendor 内核的 gic_enable_redist() 被
-	 * CONFIG_ARM_GIC_V3_NO_ACCESS_CONTROL 编译为空函数（g0245d_defconfig 未开该项）。
-	 * 4.19 分支是无条件编入的。实测写 GICR_WAKER 会触发 TZ 捕获并掉 900e，
-	 * 这里直接 no-op，与 4.4 行为一致。bring-up 验证后可评估是否恢复。
+	 * G0245D (MSM8996): the 4.4 vendor kernel compiles this function
+	 * empty with CONFIG_ARM_GIC_V3_NO_ACCESS_CONTROL disabled. Writing
+	 * GICR_WAKER here triggers a TZ trap and drops the device into 900e.
 	 */
 	return;
-#if 0
-	void __iomem *rbase;
-	u32 count = 1000000;	/* 1s! */
-	u32 val;
-
-	rbase = gic_data_rdist_rd_base();
-
-	val = readl_relaxed(rbase + GICR_WAKER);
-	if (enable)
-		/* Wake up this CPU redistributor */
-		val &= ~GICR_WAKER_ProcessorSleep;
-	else
-		val |= GICR_WAKER_ProcessorSleep;
-	writel_relaxed(val, rbase + GICR_WAKER);
-
-	if (!enable) {		/* Check that GICR_WAKER is writeable */
-		val = readl_relaxed(rbase + GICR_WAKER);
-		if (!(val & GICR_WAKER_ProcessorSleep))
-			return;	/* No PM support in this redistributor */
-	}
-
-	while (--count) {
-		val = readl_relaxed(rbase + GICR_WAKER);
-		if (enable ^ (bool)(val & GICR_WAKER_ChildrenAsleep))
-			break;
-		cpu_relax();
-		udelay(1);
-	};
-	if (!count)
-		pr_err_ratelimited("redistributor failed to %s...\n",
-				   enable ? "wakeup" : "sleep");
-#endif
 }
 
 /*
@@ -457,57 +417,6 @@ static asmlinkage void __exception_irq_entry gic_handle_irq(struct pt_regs *regs
 
 	do {
 		irqnr = gic_read_iar();
-		gree_efb_dbg_mark(61, (u64)irqnr, ((u64)smp_processor_id() << 32) | (u32)jiffies);
-		if (irqnr == ICC_IAR1_EL1_SPURIOUS) {
-			static u64 gree_spur_cnt;
-			void __iomem *rdb = gic_data_rdist_rd_base();
-			void __iomem *sgi = gic_data_rdist_sgi_base();
-			{
-				u32 pb = readl_relaxed(sgi + GICR_ISPENDR0);
-				if ((pb & (1u << 23)) && gree_spur_cnt < 16)
-					writel_relaxed(1u << 23, sgi + GICR_ICPENDR0);
-				gree_efb_dbg_mark(86, pb,
-					((u64)smp_processor_id() << 32) | readl_relaxed(sgi + GICR_ISPENDR0));
-			}
-			if (gree_spur_cnt < 2) {
-				int j = 0, i;
-				u64 total = 0;
-				for (i = 0; i < 32; i++) {
-					u32 pend = readl_relaxed(gic_data.dist_base + GICD_ISPENDR + i * 4);
-					if (pend) {
-						u32 en = readl_relaxed(gic_data.dist_base + GICD_ISENABLER + i * 4);
-						u32 grp = readl_relaxed(gic_data.dist_base + GICD_IGROUPR + i * 4);
-						total++;
-						if (j < 4)
-							gree_efb_dbg_mark(87 + j, ((u64)i << 32) | pend,
-								((u64)en << 32) | grp);
-						writel_relaxed(pend, gic_data.dist_base + GICD_ICPENDR + i * 4);
-						j++;
-					}
-				}
-				gree_efb_dbg_mark(91, total, read_gicreg(ICC_RPR_EL1));
-				gree_efb_dbg_mark(92, read_gicreg(ICC_BPR1_EL1), read_gicreg(ICC_AP1R0_EL1));
-				gree_efb_dbg_mark(93, gic_read_sre(), 0);
-				gree_efb_dbg_mark(94, readl_relaxed(gic_data.dist_base + GICD_ISPENDR + 16),
-					readl_relaxed(gic_data.dist_base + GICD_ISACTIVER + 16));
-				gree_efb_dbg_mark(95,
-					((u64)readl_relaxed(gic_data.dist_base + GICD_TYPER) << 32) |
-					readl_relaxed(gic_data.dist_base + GICD_IPRIORITYR + 144),
-					((u64)readl_relaxed(gic_data.dist_base + GICD_ICFGR + 36) << 32) |
-					readl_relaxed(gic_data.dist_base + GICD_IROUTER + 146 * 8));
-			}
-			gree_spur_cnt++;
-			if (gree_spur_cnt <= 4) {
-				gree_efb_dbg_mark(72, read_gicreg(ICC_IGRPEN1_EL1), read_gicreg(ICC_CTLR_EL1));
-				gree_efb_dbg_mark(73, read_gicreg(ICC_PMR_EL1), read_gicreg(ICC_HPPIR1_EL1));
-				gree_efb_dbg_mark(74, readl_relaxed(sgi + GICR_ISPENDR0), readl_relaxed(sgi + GICR_IGROUPR0));
-				gree_efb_dbg_mark(75, readl_relaxed(rdb + GICR_WAKER), readl_relaxed(rdb + GICR_CTLR));
-				gree_efb_dbg_mark(76, readl_relaxed(sgi + GICR_ISENABLER0), readl_relaxed(gic_data.dist_base + GICD_CTLR));
-				gree_efb_dbg_mark(84, readl_relaxed(sgi + GICR_ICACTIVER0), readl_relaxed(sgi + GICR_ICENABLER0));
-				gree_efb_dbg_mark(83, (u64)(unsigned long)rdb, ((u64)smp_processor_id() << 32) | (u32)jiffies);
-			}
-			gree_efb_dbg_mark(77, gree_spur_cnt, ((u64)smp_processor_id() << 32) | (u32)jiffies);
-		}
 
 		if (likely(irqnr > 15 && irqnr < 1020) || irqnr >= 8192) {
 			int err;
@@ -560,11 +469,9 @@ static void __init gic_dist_init(void)
 	u64 affinity;
 	void __iomem *base = gic_data.dist_base;
 
-	GREE_BC(80);
 	/* Disable the distributor */
 	writel_relaxed(0, base + GICD_CTLR);
 	gic_dist_wait_for_rwp();
-	GREE_BC(81);
 
 	/*
 	 * Configure SPIs as non-secure Group-1. This will only matter
@@ -581,20 +488,21 @@ static void __init gic_dist_init(void)
 	writel_relaxed(GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1A | GICD_CTLR_ENABLE_G1,
 		       base + GICD_CTLR);
 
+	/*
+	 * Mask BLSP2 UART1 (0x075b0000) interrupts before the serial driver
+	 * probes, and drop stale pending SPIs left by the bootloader.
+	 */
 	{
 		void __iomem *u = ioremap(0x075b0000, 0x1000);
+
 		if (u) {
-			u32 imr = readl_relaxed(u + 0x14);
-			u32 misr = readl_relaxed(u + 0x40);
 			writel_relaxed(0, u + 0x14);
-			gree_efb_dbg_mark(88, imr, misr);
-			gree_efb_dbg_mark(89, readl_relaxed(u + 0x14), readl_relaxed(u + 0x40));
 			iounmap(u);
 		}
 	}
-	/* Clear stale pending SPIs left by bootloader */
 	for (i = 32; i < gic_data.irq_nr; i += 32) {
 		u32 pend = readl_relaxed(base + GICD_ISPENDR + i / 8);
+
 		if (pend)
 			writel_relaxed(pend, base + GICD_ICPENDR + i / 8);
 	}
@@ -606,7 +514,6 @@ static void __init gic_dist_init(void)
 	affinity = gic_mpidr_to_affinity(cpu_logical_map(smp_processor_id()));
 	for (i = 32; i < gic_data.irq_nr; i++)
 		gic_write_irouter(affinity, base + GICD_IROUTER + i * 8);
-	GREE_BC(82);
 }
 
 static int gic_iterate_rdists(int (*fn)(struct redist_region *, void __iomem *))
@@ -710,9 +617,6 @@ static void gic_cpu_sys_reg_init(void)
 {
 	int i, cpu = smp_processor_id();
 	u64 mpidr = cpu_logical_map(cpu);
-
-	pr_info("GREE sys_reg_init cpu%d sre=%08x\n", cpu, gic_read_sre());
-	GREE_BC(88);
 	u64 need_rss = MPIDR_RS(mpidr);
 	bool group0;
 	u32 val, pribits;
@@ -841,52 +745,19 @@ static int gic_dist_supports_lpis(void)
 static void gic_cpu_init(void)
 {
 	void __iomem *rbase;
-	u64 c1, c2;
-
-	GREE_BC(83);
-	c1 = get_cycles();
-	pr_info("GREE cntvct t0=%llu\n", c1);
-	udelay(10);
-	c2 = get_cycles();
-	pr_info("GREE cntvct t1=%llu d=%llu\n", c2, c2 - c1);
-	GREE_BC(84);
 
 	/* Register ourselves with the rest of the world */
-	if (gic_populate_rdist()) {
-		pr_info("GREE populate_rdist FAILED\n");
-		GREE_BC(85);
+	if (gic_populate_rdist())
 		return;
-	}
-	pr_info("GREE rd_base=%llx\n", (unsigned long long)(uintptr_t)gic_data_rdist_rd_base());
-	GREE_BC(85);
 
 	gic_enable_redist(true);
-	pr_info("GREE waker=%08x\n", readl_relaxed(gic_data_rdist_rd_base() + GICR_WAKER));
-	GREE_BC(86);
 
 	rbase = gic_data_rdist_sgi_base();
 
 	/* Configure SGIs/PPIs as non-secure Group-1 */
 	writel_relaxed(~0, rbase + GICR_IGROUPR0);
-	gree_efb_dbg_mark(80, readl_relaxed(rbase + GICR_IGROUPR0),
-		((u64)smp_processor_id() << 32) | readl_relaxed(gic_data.dist_base + GICD_CTLR));
 
 	gic_cpu_config(rbase, gic_redist_wait_for_rwp);
-	{
-		u32 pb = readl_relaxed(rbase + GICR_ISPENDR0);
-		if (pb & (1u << 23))
-			writel_relaxed(1u << 23, rbase + GICR_ICPENDR0);
-		gree_efb_dbg_mark(85, pb,
-			((u64)smp_processor_id() << 32) | readl_relaxed(rbase + GICR_ISPENDR0));
-	}
-	gree_efb_dbg_mark(81, readl_relaxed(rbase + GICR_IGROUPR0),
-		((u64)smp_processor_id() << 32) | readl_relaxed(rbase + GICR_ISENABLER0));
-	gree_efb_dbg_mark(82, (u64)(unsigned long)rbase,
-		((u64)smp_processor_id() << 32) | (u32)jiffies);
-	pr_info("GREE cfg done GICR_CTLR=%08x IGROUPR0=%08x\n",
-		readl_relaxed(gic_data_rdist_rd_base() + GICR_CTLR),
-		readl_relaxed(rbase + GICR_IGROUPR0));
-	GREE_BC(87);
 
 	/* Give LPIs a spin */
 	if (IS_ENABLED(CONFIG_ARM_GIC_V3_ITS) && gic_dist_supports_lpis() &&

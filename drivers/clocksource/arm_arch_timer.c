@@ -25,7 +25,6 @@
 #include <linux/io.h>
 #include <linux/slab.h>
 #include <linux/sched/clock.h>
-#include <linux/gree_efb.h>
 #include <linux/sched_clock.h>
 #include <linux/acpi.h>
 
@@ -675,8 +674,6 @@ static __always_inline irqreturn_t timer_handler(const int access,
 	unsigned long ctrl;
 
 	ctrl = arch_timer_reg_read(access, ARCH_TIMER_REG_CTRL, evt);
-	gree_efb_dbg_mark(62, (u64)jiffies, ((u64)smp_processor_id() << 32) | (u64)access);
-	gree_efb_dbg_mark(108 + smp_processor_id(), (u64)jiffies, ((u64)smp_processor_id() << 32) | (u64)access);
 	if (ctrl & ARCH_TIMER_CTRL_IT_STAT) {
 		ctrl |= ARCH_TIMER_CTRL_IT_MASK;
 		arch_timer_reg_write(access, ARCH_TIMER_REG_CTRL, ctrl, evt);
