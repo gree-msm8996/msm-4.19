@@ -1353,6 +1353,14 @@ source "drivers/input/touchscreen/synaptics_tcm/Kconfig"
 
 source "drivers/input/touchscreen/focaltech_touch/Kconfig"
 
+config TOUCHSCREEN_GREE_FT8716
+	tristate "Gree G0245D FocalTech FT8716 touchscreen"
+	depends on I2C && OF
+	help
+	  Minimal FocalTech FT8716 touchscreen driver for the Gree G0245D
+	  (MSM8996). Reconstructed from the stock 3.18 driver; implements
+	  the I2C data path and input reporting needed by TWRP/Android.
+
 source "drivers/input/touchscreen/nt36xxx/Kconfig"
 
 endif

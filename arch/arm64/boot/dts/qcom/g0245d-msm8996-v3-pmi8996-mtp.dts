@@ -333,6 +333,121 @@
 	maximum-speed = "high-speed";
 };
 
+/*
+ * FT8716 触摸：4.4 的 i2c_12 对应 BLSP2 QUP6 (0x75ba000, GIC_SPI 106,
+ * gpio87/88 blsp_i2c12)；4.19 msm8996.dtsi 该 QUP 只有 disabled 的
+ * blsp2_spi5，所以在这里补一个 I2C 节点。4.19 走 i2c-qup (CONFIG_I2C_QUP)，
+ * 不走 4.4 的 qcom,i2c-msm-v2。
+ */
+&blsp2_spi5 {
+	status = "disabled";
+};
+
+&msmgpio {
+	gree_i2c12_active: gree_i2c12_active {
+		pinmux {
+			pins = "gpio87", "gpio88";
+			function = "blsp_i2c12";
+		};
+		pinconf {
+			pins = "gpio87", "gpio88";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	gree_i2c12_sleep: gree_i2c12_sleep {
+		pinmux {
+			pins = "gpio87", "gpio88";
+			function = "gpio";
+		};
+		pinconf {
+			pins = "gpio87", "gpio88";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	gree_ts_active: gree_ts_active {
+		pinmux {
+			pins = "gpio89", "gpio125";
+			function = "gpio";
+		};
+		pinconf {
+			pins = "gpio89", "gpio125";
+			drive-strength = <16>;
+			bias-pull-up;
+		};
+	};
+
+	gree_ts_suspend: gree_ts_suspend {
+		pinmux {
+			pins = "gpio89", "gpio125";
+			function = "gpio";
+		};
+		pinconf {
+			pins = "gpio89", "gpio125";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	gree_ts_release: gree_ts_release {
+		pinmux {
+			pins = "gpio89", "gpio125";
+			function = "gpio";
+		};
+		pinconf {
+			pins = "gpio89", "gpio125";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&soc {
+	gree_i2c12: i2c@75ba000 {
+		compatible = "qcom,i2c-qup-v2.2.1";
+		reg = <0x075ba000 0x1000>;
+		interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&gcc GCC_BLSP2_AHB_CLK>,
+			<&gcc GCC_BLSP2_QUP6_I2C_APPS_CLK>;
+		clock-names = "iface", "core";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&gree_i2c12_active>;
+		pinctrl-1 = <&gree_i2c12_sleep>;
+		clock-frequency = <400000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		focaltech@38 {
+			compatible = "focaltech,ft8716", "focaltech,fts";
+			reg = <0x38>;
+			interrupt-parent = <&msmgpio>;
+			interrupts = <125 0x2>;
+			vdd-supply = <&pm8994_l22>;
+			vcc_i2c-supply = <&pm8994_l14>;
+			pinctrl-names = "pmx_ts_active", "pmx_ts_suspend",
+					"pmx_ts_release";
+			pinctrl-0 = <&gree_ts_active>;
+			pinctrl-1 = <&gree_ts_suspend>;
+			pinctrl-2 = <&gree_ts_release>;
+			focaltech,name = "fts";
+			focaltech,family-id = <0x54>;
+			focaltech,group-id = <0x01>;
+			focaltech,reset-gpio = <&msmgpio 89 0x00>;
+			focaltech,irq-gpio = <&msmgpio 125 0x02>;
+			focaltech,display-coords = <0 0 1080 1920>;
+			focaltech,panel-coords = <0 0 1080 1920>;
+			focaltech,num-max-touches = <10>;
+			focaltech,hard-reset-delay-ms = <20>;
+			focaltech,soft-reset-delay-ms = <150>;
+			focaltech,fw-name = "FT8716_FW_Reference_V0A_D01_20170227_app.i";
+		};
+	};
+};
+
 /* PM8994 GPIO 2/4/5 用作按键，配置成输入、上拉、去抖 */
 &pm8994_gpios {
 	pm8994_gpio_keys: gpio-keys-pins {

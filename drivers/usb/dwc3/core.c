@@ -1573,6 +1573,19 @@ skip_clk_reset:
 	if (ret)
 		goto err2;
 
+	/* QTI moved this into the dwc3-msm glue; restore it for mainline dwc3-qcom. */
+	ret = dwc3_core_init(dwc);
+	if (ret) {
+		dev_err(dev, "failed to initialize core: %d\n", ret);
+		goto err3;
+	}
+
+	if (dwc->dr_mode == USB_DR_MODE_PERIPHERAL) {
+		/* QTI dwc3-msm sets this on peripheral boot; dwc3-qcom does not. */
+		dwc->vbus_active = true;
+		dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_DEVICE);
+	}
+
 	if (dwc3_is_otg_or_drd(dwc) ||
 		dwc->dr_mode == USB_DR_MODE_PERIPHERAL) {
 		ret = dwc3_gadget_init(dwc);
@@ -1581,6 +1594,9 @@ skip_clk_reset:
 			goto err3;
 		}
 	}
+
+	if (dwc->dr_mode == USB_DR_MODE_PERIPHERAL)
+		enable_irq(dwc->irq);
 
 	dwc->dwc_ipc_log_ctxt = ipc_log_context_create(NUM_LOG_PAGES,
 					dev_name(dwc->dev), 0);
@@ -1607,6 +1623,7 @@ err3:
 err2:
 	dwc3_free_event_buffers(dwc);
 err1:
+	pm_runtime_disable(dev);
 	if (dwc->num_clks) {
 		clk_bulk_disable(dwc->num_clks, dwc->clks);
 unprepare_clks:
