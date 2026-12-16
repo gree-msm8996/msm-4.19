@@ -981,3 +981,12 @@ config ICNSS_QMI
 	  over QMI channel.
 
 source "drivers/soc/qcom/wcnss/Kconfig"
+
+config GREE_EARLY_FB
+	bool "Gree G0245D early boot progress markers on the LK splash buffer"
+	depends on ARM64
+	default n
+	help
+	  Debug only.  Paints boot progress bands straight into the framebuffer
+	  that LK left on the panel (cont-splash at 0x83401000) so an early hang
+	  can be located by photographing the screen on boards without a UART.

@@ -24,6 +24,7 @@
 #include <linux/parser.h>
 #include <linux/magic.h>
 #include <linux/slab.h>
+#include <linux/gree_efb.h>
 
 #define TRACEFS_DEFAULT_MODE	0700
 
@@ -316,11 +317,18 @@ static struct dentry *start_creating(const char *name, struct dentry *parent)
 {
 	struct dentry *dentry;
 	int error;
+	static int gree_sc;
 
-	pr_debug("tracefs: creating file '%s'\n",name);
-
+	if (gree_sc < 60) {
+		gree_sc++;
+		gree_efb_dbg_mark(0, gree_sc, 0);
+		pr_info("GREESC %d pin %s\n", gree_sc, name);
+		gree_efb_dbg_mark(1, gree_sc, 0);
+	}
 	error = simple_pin_fs(&trace_fs_type, &tracefs_mount,
 			      &tracefs_mount_count);
+	if (gree_sc <= 60)
+		gree_efb_dbg_mark(2, (u64)(s64)error, 0);
 	if (error)
 		return ERR_PTR(error);
 
@@ -332,8 +340,22 @@ static struct dentry *start_creating(const char *name, struct dentry *parent)
 	if (!parent)
 		parent = tracefs_mount->mnt_root;
 
+	if (gree_sc <= 60)
+		gree_efb_dbg_mark(3, (u64)(unsigned long)parent->d_inode, 0);
 	inode_lock(parent->d_inode);
+	if (gree_sc <= 60)
+		gree_efb_dbg_mark(4, (u64)(unsigned long)parent->d_inode, 0);
+	if (gree_sc <= 60)
+		pr_info("GREESC lookup %s\n", name);
+	if (gree_sc <= 60)
+		gree_efb_dbg_mark(5, gree_sc, 0);
 	dentry = lookup_one_len(name, parent, strlen(name));
+	if (gree_sc <= 60)
+		gree_efb_dbg_mark(6, (u64)(unsigned long)dentry, 0);
+	if (gree_sc <= 60)
+		pr_info("GREESC got %s dentry=%p\n", name, dentry);
+	if (gree_sc <= 60)
+		gree_efb_dbg_mark(7, gree_sc, (u64)(unsigned long)dentry);
 	if (!IS_ERR(dentry) && dentry->d_inode) {
 		dput(dentry);
 		dentry = ERR_PTR(-EEXIST);

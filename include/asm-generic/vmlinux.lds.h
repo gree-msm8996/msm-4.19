@@ -662,6 +662,7 @@
 		*(.dynbss)						\
 		*(BSS_MAIN)						\
 		*(COMMON)						\
+		*(.bss.rtic)	/* g0245d: merge RTIC bss into .bss */	\
 	}
 
 /*

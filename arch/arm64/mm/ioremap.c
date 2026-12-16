@@ -53,9 +53,13 @@ static void __iomem *__ioremap_caller(phys_addr_t phys_addr, size_t size,
 		return NULL;
 
 	/*
-	 * Don't allow RAM to be mapped.
+	 * Don't allow RAM to be mapped with device attributes.  ioremap_wc()
+	 * (PROT_NORMAL_NC) is explicitly allowed so drivers such as simplefb
+	 * can map a reserved but linear-mapped splash buffer as non-cacheable
+	 * and keep it coherent with a display DMA master.
 	 */
-	if (WARN_ON(pfn_valid(__phys_to_pfn(phys_addr))))
+	if (WARN_ON(pfn_valid(__phys_to_pfn(phys_addr)) &&
+		    pgprot_val(prot) != pgprot_val(__pgprot(PROT_NORMAL_NC))))
 		return NULL;
 
 	area = get_vm_area_caller(size, VM_IOREMAP, caller);

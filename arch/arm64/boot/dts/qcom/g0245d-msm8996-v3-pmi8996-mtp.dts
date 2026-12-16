@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Gree G0245D — MSM8996 v3 + PM8994/PMI8994 + FT8716 1080p 单 DSI。
+ *
+ * 这是 4.19 移植的第一版骨架（M1）。显示/触摸/音频/相机等大件尚未接入，
+ * 详见 docs/00-交接卡.md 的里程碑划分。
+ *
+ * board-id / msm-id / pmic-id 取自 4.4 G0245D dts，供 bootloader 的 QCDT 匹配。
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/clock/qcom,gcc-msm8996.h>
+#include <dt-bindings/clock/qcom,mmcc-msm8996.h>
+#include <dt-bindings/clock/mdss-14nm-pll-clk.h>
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+#include "msm8996.dtsi"
+#include "pm8994.dtsi"
+#include "pmi8994.dtsi"
+#include "pm8994-rpm-regulator.dtsi"
+#include "msm8996-mdss-g0245d.dtsi"
+#include "dsi-panel-ft8716-1080p-video.dtsi"
+
+/* 本板走 CAF RPM-SMD 栈（rpm_bus），删除上游 mainline 的 rpm_requests 子树 */
+/delete-node/ &rpm_requests;
+
+/ {
+	model = "Gree G0245D (MSM8996 v3 / PMI8994 / FT8716)";
+	compatible = "qcom,msm8996-mtp", "qcom,msm8996";
+
+	qcom,msm-id = <246 0x30001>;
+	qcom,board-id = <8 0>;
+	qcom,pmic-id = <0x20009 0x10013 0 0>;
+
+	aliases {
+		serial0 = &blsp2_uart1;
+	};
+
+	/* 4.4 同款 PS_HOLD/IMEM 节点：让 msm-poweroff 驱动接管 arm_pm_restart，
+	 * 从而支持 kernel_restart("edl") 自动回 9008。 */
+	restart@4ab000 {
+		compatible = "qcom,pshold";
+		reg = <0x0 0x4ab000 0x0 0x4>,
+		      <0x0 0x7b3000 0x0 0x4>;
+		reg-names = "pshold-base", "tcsr-boot-misc-detect";
+	};
+
+	qcom,msm-imem@66bf000 {
+		compatible = "qcom,msm-imem";
+		reg = <0x0 0x66bf000 0x0 0x1000>;
+		ranges = <0x0 0x0 0x66bf000 0x1000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		mem_dump_table@10 {
+			compatible = "qcom,msm-imem-mem_dump_table";
+			reg = <0x10 8>;
+		};
+
+		dload_type@18 {
+			compatible = "qcom,msm-imem-dload-type";
+			reg = <0x18 4>;
+		};
+
+		restart_reason@65c {
+			compatible = "qcom,msm-imem-restart_reason";
+			reg = <0x65c 4>;
+		};
+
+		boot_stats@6b0 {
+			compatible = "qcom,msm-imem-boot_stats";
+			reg = <0x6b0 44>;
+		};
+
+		pil@94c {
+			compatible = "qcom,msm-imem-pil";
+			reg = <0x94c 200>;
+		};
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/*
+		 * 不写死 linux,initrd-start/end：实测原厂 LK fastboot boot 时会把
+		 * 实际加载的 ramdisk 地址写入 chosen（4.4 TWRP 读到 start=0x82200000、
+		 * end=0x831208cf，即固定 0x82200000 加载，而非 boot header 的地址）。
+		 * 写死旧值会覆盖/冲突，导致内核在错误地址 unpack 失败。
+		 */
+	};
+
+	/*
+	 * LK 正常引导时会把这个节点的 reg 填成真实 DDR 布局；热启动不会。
+	 * 本机实测（EDL load.cmm）：DDRCS0 2 GiB @0x80000000 + DDRCS1 2 GiB
+	 * @0x100000000，共 4 GiB 连续。
+	 */
+	memory {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x80000000>;
+	};
+
+	/*
+	 * LK 的连续开机图（cont. splash）缓冲区：0x83401000 起 0x7E9000
+	 * （1080 × 1920 × 4B）。LK 用这块内存画开机图并把 MDP 指向它，
+	 * 内核启动后 MDP 仍在扫描这块内存。
+	 */
+	reserved-memory {
+		/*
+		 * ramoops：与 4.4 TWRP 完全相同的 1 MiB 槽位与分区大小。
+		 * 内存内容在热重启后仍然保留，所以 4.19 起不来时，重启进 4.4 TWRP
+		 * 可以 cat /sys/fs/pstore/console-ramoops 看到 4.19 的最后日志。
+		 * 这是本机唯一可用的日志通道（没有 UART）。
+		 */
+		ramoops_mem: ramoops@92900000 {
+			reg = <0x0 0x92900000 0x0 0x00100000>;
+			no-map;
+		};
+
+		/*
+		 * LK 的 MIPI_FB_ADDR = 0x83400000（不是下游 DTS 里写的 0x83401000），
+		 * 且 LK 以 RGB888(24bpp, stride=3240) 扫描该缓冲。内核改写成
+		 * RGBA8888(32bpp, stride=4320) 后需要整块 1080×1920×4B。
+		 * 注意：这里绝不能加 no-map（原因见 docs/08）。
+		 */
+		splash_fb_mem: splash@83400000 {
+			reg = <0x0 0x83400000 0x0 0x7e9000>;
+		};
+	};
+
+	/*
+	 * 反向显示阶段一：给用户态一个活的 /dev/fb0，直接映射 LK 的
+	 * splash 缓冲区 0x83400000。内核不驱动 MDSS/DSI，屏幕内容由 LK 的
+	 * MDP 扫描输出；simplefb probe 中会把 VIG0 从 LK 的 RGB888 24bpp
+	 * 改写成 RGBA8888 32bpp 并触发 CTL0 flush，因此格式为 a8b8g8r8
+	 * （内存字节序 R,G,B,A，r 在 bit0）。
+	 */
+	ramoops {
+		compatible = "ramoops";
+		/* 4.19 的 pstore/ram 还没有 memory-region 支持，必须直接给 reg */
+		reg = <0x0 0x92900000 0x0 0x00100000>;
+		memory-region = <&ramoops_mem>;
+		record-size = <0x8000>;
+		console-size = <0x80000>;
+		ftrace-size = <0x20000>;
+		pmsg-size = <0x40000>;
+	};
+
+	framebuffer0: framebuffer@83400000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0x83400000 0x0 0x7e9000>;
+		width = <1080>;
+		height = <1920>;
+		stride = <4320>;
+		format = "a8b8g8r8";
+		status = "okay";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pm8994_gpio_keys>;
+
+		vol_up {
+			label = "volume_up";
+			gpios = <&pm8994_gpios 2 GPIO_ACTIVE_LOW>;
+			linux,input-type = <1>;
+			linux,code = <115>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+
+		key_gree {
+			label = "key_gree";
+			gpios = <&pm8994_gpios 4 GPIO_ACTIVE_LOW>;
+			linux,input-type = <1>;
+			linux,code = <59>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+
+		key_home {
+			label = "key_home";
+			gpios = <&pm8994_gpios 5 GPIO_ACTIVE_LOW>;
+			linux,input-type = <1>;
+			linux,code = <102>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+	};
+};
+
+
+/*
+ * 4.19 QSSI 的 clk-smd-rpm / rpm-smd-regulator 走 CAF RPM-SMD 栈，
+ * 不再是上游 mainline 的 qcom,rpm-pm8994-regulators 节点。这里按
+ * Sony tone (msm8996, sony-kernel aosp/LA.UM.7.1.r1) 的适配方式，
+ * 在 rpm_bus 下启用 PM8994 RPM 资源；数值仍由下面 &pm8994_* 覆盖。
+ */
+&rpm_bus {
+	rpm-regulator-smpa4 { status = "okay"; regulator-s4 { status = "okay"; }; };
+	rpm-regulator-ldoa2 { status = "okay"; regulator-l2 { status = "okay"; }; };
+	rpm-regulator-ldoa12 { status = "okay"; regulator-l12 { status = "okay"; }; };
+	rpm-regulator-ldoa14 { status = "okay"; regulator-l14 { status = "okay"; }; };
+	rpm-regulator-ldoa17 { status = "okay"; regulator-l17 { status = "okay"; }; };
+	rpm-regulator-ldoa19 { status = "okay"; regulator-l19 { status = "okay"; }; };
+	rpm-regulator-ldoa20 { status = "okay"; regulator-l20 { status = "okay"; }; };
+	rpm-regulator-ldoa22 { status = "okay"; regulator-l22 { status = "okay"; }; };
+	rpm-regulator-ldoa24 { status = "okay"; regulator-l24 { status = "okay"; }; };
+	rpm-regulator-ldoa25 { status = "okay"; regulator-l25 { status = "okay"; }; };
+	rpm-regulator-ldoa28 { status = "okay"; regulator-l28 { status = "okay"; }; };
+	rpm-regulator-ldoa29 { status = "okay"; regulator-l29 { status = "okay"; }; };
+};
+
+/*
+ * 电压：全部取 4.4 G0245D dts 与真机 regulator_summary 的固定值（min=max）。
+ * 详见 docs/03-电源-PMIC-UFS.md。任何改动必须先过 verify 脚本，不得上机。
+ */
+&pm8994_s4 {
+	regulator-min-microvolt = <1800000>;
+	regulator-max-microvolt = <1800000>;
+	regulator-always-on;
+};
+
+&pm8994_l12 {
+	regulator-min-microvolt = <1800000>;
+	regulator-max-microvolt = <1800000>;
+	regulator-always-on;
+};
+
+&pm8994_l14 {
+	regulator-min-microvolt = <1800000>;
+	regulator-max-microvolt = <1800000>;
+	/* 反向显示阶段一：面板 I/O 电源由 LK 点亮，内核不得回收 */
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&pm8994_l17 {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <3200000>;
+};
+
+&pm8994_l19 {
+	regulator-min-microvolt = <3000000>;
+	regulator-max-microvolt = <3000000>;
+};
+
+&pm8994_l20 {
+	regulator-min-microvolt = <2950000>;
+	regulator-max-microvolt = <2950000>;
+	regulator-always-on;
+};
+
+&pm8994_l22 {
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	/* 反向显示阶段一：面板 VCC 3.3V 由 LK 点亮，内核不得回收 */
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&pm8994_l25 {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
+	regulator-always-on;
+};
+
+&pm8994_l2 {
+	/* DSI PHY vdda：LK 已按 1.2V 点亮，保持不要被 regulator core 关掉 */
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&pm8994_l28 {
+	regulator-min-microvolt = <925000>;
+	regulator-max-microvolt = <925000>;
+	regulator-always-on;
+};
+
+&pm8994_l29 {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+/*
+ * 调试串口：4.4 G0245D 的 serial0 是 BLSP2 UART2 (0x75b0000, GIC_SPI 114,
+ * gpio4/5 blsp_uart8)，4.19 msm_serial 驱动名为 ttyMSM0（不是 ttyHSL0）。
+ * 打开错误节点 blsp1_uart1 会失去控制台并留下 SPI114 pending。
+ */
+&blsp2_uart1 {
+	status = "okay";
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&blsp2_uart1_2pins_default>;
+	pinctrl-1 = <&blsp2_uart1_2pins_sleep>;
+};
+
+/* 存储：4.19 的 UFS PHY 驱动只匹配 qcom,ufs-phy-qmp-v3 */
+&ufsphy {
+	compatible = "qcom,ufs-phy-qmp-v3";
+	status = "okay";
+};
+
+&ufshc {
+	status = "okay";
+};
+
+/* USB：peripheral / high-speed，与原厂 sys.usb.controller 一致 */
+&usb3 {
+	status = "okay";
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+};
+
+&hsusb_phy1 {
+	status = "okay";
+};
+
+/*
+ * USB3 的 SS PHY（combo QMP）在 4.19 msm8996.dtsi 里默认 disabled，
+ * 而 dwc3@6a00000 的 phys 列表里第二个就是它；不打开则 dwc3 的 phy_get
+ * 永远 EPROBE_DEFER，/sys/class/udc 里不会出现 6a00000.dwc3，
+ * TWRP 的 configfs  gadget 就绑不上 UDC —— 表现就是「完全没有 USB 设备」。
+ */
+&ssusb_phy {
+	status = "okay";
+};
+
+/* dwc3 core 自己也会读 dr_mode，父节点的值不一定会被继承 */
+&usb3_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+};
+
+/* PM8994 GPIO 2/4/5 用作按键，配置成输入、上拉、去抖 */
+&pm8994_gpios {
+	pm8994_gpio_keys: gpio-keys-pins {
+		pins = "gpio2", "gpio4", "gpio5";
+		function = "normal";
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+/*
+ * 面板供电表（4.4 的 dsi_panel_pwr_supply 等价物，去掉 lab/ibb）：
+ * VCC = PM8994 L22 3.3V，I/O = PM8994 L14 1.8V。
+ */
+/ {
+	dsi_panel_pwr_supply: dsi_panel_pwr_supply {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		qcom,panel-supply-entry@0 {
+			reg = <0>;
+			qcom,supply-name = "vdd";
+			qcom,supply-min-voltage = <3300000>;
+			qcom,supply-max-voltage = <3300000>;
+			qcom,supply-enable-load = <100000>;
+			qcom,supply-disable-load = <100>;
+		};
+
+		qcom,panel-supply-entry@1 {
+			reg = <1>;
+			qcom,supply-name = "vddio";
+			qcom,supply-min-voltage = <1800000>;
+			qcom,supply-max-voltage = <1800000>;
+			qcom,supply-enable-load = <100000>;
+			qcom,supply-disable-load = <100>;
+		};
+	};
+};
+
+/* 单 DSI：两个控制器都指向 FT8716，避免 bootloader 选错控制器时找不到面板 */
+&mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&dsi_ft8716_1080p_video>;
+};
+
+&mdss_dsi1 {
+	qcom,dsi-pref-prim-pan = <&dsi_ft8716_1080p_video>;
+};
+
+/*
+ * MDSS/DSI 节点已经从 4.4 移植进来（msm8996-mdss-g0245d.dtsi），但 4.19 侧
+ * 还缺平台件：msm_bus fabric 拓扑、SMMU（arm-smmu 的 msm8996 实例）、MDSS
+ * GDSC 的 regulator 形态。补齐之前先 disabled，避免半启动的 MDSS 抢走/破坏
+ * LK 已经点亮的 MDP 状态。本阶段由上面的 simple-framebuffer 复用 LK 的
+ * 连续开机图缓冲区出画面。
+ */
+&mdss_mdp {
+	status = "disabled";
+};
+
+&mdss_dsi {
+	status = "disabled";
+};
+
+&mdss_dsi0_pll {
+	status = "disabled";
+};
+
+&mdss_dsi1_pll {
+	status = "disabled";
+};

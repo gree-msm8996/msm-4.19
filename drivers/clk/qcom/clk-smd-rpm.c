@@ -596,6 +596,7 @@ static const struct rpm_smd_clk_desc rpm_clk_msm8974 = {
 };
 
 /* msm8996 */
+DEFINE_CLK_SMD_RPM_BRANCH(msm8996, bi_tcxo, bi_tcxo_ao, QCOM_SMD_RPM_MISC_CLK, 0, 19200000);
 DEFINE_CLK_SMD_RPM(msm8996, pcnoc_clk, pcnoc_a_clk, QCOM_SMD_RPM_BUS_CLK, 0);
 DEFINE_CLK_SMD_RPM(msm8996, snoc_clk, snoc_a_clk, QCOM_SMD_RPM_BUS_CLK, 1);
 DEFINE_CLK_SMD_RPM(msm8996, cnoc_clk, cnoc_a_clk, QCOM_SMD_RPM_BUS_CLK, 2);
@@ -624,6 +625,8 @@ DEFINE_CLK_SMD_RPM_XO_BUFFER_PINCTRL(msm8996, rf_clk1_pin, rf_clk1_a_pin, 4);
 DEFINE_CLK_SMD_RPM_XO_BUFFER_PINCTRL(msm8996, rf_clk2_pin, rf_clk2_a_pin, 5);
 
 static struct clk_hw *msm8996_clks[] = {
+	[RPM_SMD_XO_CLK_SRC] = &msm8996_bi_tcxo.hw,
+	[RPM_SMD_XO_A_CLK_SRC] = &msm8996_bi_tcxo_ao.hw,
 	[RPM_SMD_PCNOC_CLK] = &msm8996_pcnoc_clk.hw,
 	[RPM_SMD_PCNOC_A_CLK] = &msm8996_pcnoc_a_clk.hw,
 	[RPM_SMD_SNOC_CLK] = &msm8996_snoc_clk.hw,
@@ -672,7 +675,7 @@ static struct clk_hw *msm8996_clks[] = {
 
 static const struct rpm_smd_clk_desc rpm_clk_msm8996 = {
 	.clks = msm8996_clks,
-	.num_rpm_clks = RPM_SMD_RF_CLK2_A_PIN,
+	.num_rpm_clks = RPM_SMD_AGGR2_NOC_A_CLK,
 	.num_clks = ARRAY_SIZE(msm8996_clks),
 };
 
@@ -1201,10 +1204,13 @@ static int rpm_smd_clk_probe(struct platform_device *pdev)
 	struct clk *clk;
 	struct rpm_cc *rcc;
 	struct clk_onecell_data *data;
-	int ret, is_bengal, is_scuba, is_sdm660, is_qm215, is_sdm439;
+	int ret, is_bengal, is_scuba, is_sdm660, is_qm215, is_sdm439, is_8996;
 	size_t num_clks, i;
 	struct clk_hw **hw_clks;
 	const struct rpm_smd_clk_desc *desc;
+
+	is_8996 = of_device_is_compatible(pdev->dev.of_node,
+						"qcom,rpmcc-msm8996");
 
 	is_bengal = of_device_is_compatible(pdev->dev.of_node,
 						"qcom,rpmcc-bengal");
@@ -1306,7 +1312,13 @@ static int rpm_smd_clk_probe(struct platform_device *pdev)
 	if (ret)
 		goto err;
 
-	if (is_bengal || is_scuba) {
+	if (is_8996) {
+		/*
+		 * Keep an active vote on bi_tcxo in case no other driver
+		 * votes for it.
+		 */
+		clk_prepare_enable(msm8996_bi_tcxo_ao.hw.clk);
+	} else if (is_bengal || is_scuba) {
 		/*
 		 * Keep an active vote on CXO in case no other driver
 		 * votes for it.

@@ -1746,6 +1746,11 @@ static struct dentry *__lookup_slow(const struct qstr *name,
 	if (unlikely(IS_DEADDIR(inode)))
 		return ERR_PTR(-ENOENT);
 again:
+	{
+		static int gree_lk;
+		if (gree_lk++ < 80)
+			pr_info("GREELK enter %s\n", name->name);
+	}
 	dentry = d_alloc_parallel(dir, name, &wq);
 	if (IS_ERR(dentry))
 		return dentry;
@@ -1764,6 +1769,11 @@ again:
 		}
 	} else {
 		old = inode->i_op->lookup(inode, dentry, flags);
+		{
+			static int gree_lk2;
+			if (gree_lk2++ < 80)
+				pr_info("GREELK lookup done %s old=%p dentry=%p\n", name->name, old, dentry);
+		}
 		d_lookup_done(dentry);
 		if (unlikely(old)) {
 			dput(dentry);

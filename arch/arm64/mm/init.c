@@ -27,6 +27,7 @@
 #include <linux/mman.h>
 #include <linux/nodemask.h>
 #include <linux/initrd.h>
+#include <linux/gree_efb.h>
 #include <linux/gfp.h>
 #include <linux/memblock.h>
 #include <linux/sort.h>
@@ -524,6 +525,7 @@ void __init arm64_memblock_init(void)
 		memblock_add(__pa_symbol(_text), (u64)(_end - _text));
 	}
 
+	gree_efb_dbg_mark(122, initrd_start, initrd_end);
 	if (IS_ENABLED(CONFIG_BLK_DEV_INITRD) && initrd_start) {
 		/*
 		 * Add back the memory we just removed if it results in the
@@ -532,6 +534,8 @@ void __init arm64_memblock_init(void)
 		 */
 		u64 base = initrd_start & PAGE_MASK;
 		u64 size = PAGE_ALIGN(initrd_end) - base;
+		gree_efb_dbg_mark(123, base, size);
+		gree_efb_dbg_mark(124, memblock_start_of_DRAM(), linear_region_size);
 
 		/*
 		 * We can only add back the initrd memory if we don't end up
@@ -583,6 +587,7 @@ void __init arm64_memblock_init(void)
 		initrd_start = __phys_to_virt(initrd_start);
 		initrd_end = __phys_to_virt(initrd_end);
 	}
+	gree_efb_dbg_mark(125, initrd_start, initrd_end);
 #endif
 
 	early_init_fdt_scan_reserved_mem();

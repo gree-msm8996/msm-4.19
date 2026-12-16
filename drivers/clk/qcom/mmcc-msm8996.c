@@ -3051,6 +3051,10 @@ static struct gdsc mdss_gdsc = {
 	},
 	.parent = &mmagic_mdss_gdsc.pd,
 	.pwrsts = PWRSTS_OFF_ON,
+	/* MDSS/DSI driver is not enabled yet; keep the domain LK left and
+	 * MDP scanning powered instead of letting genpd_power_off_unused()
+	 * shut it down at late_initcall. */
+	.flags = ALWAYS_ON,
 };
 
 static struct gdsc gpu_gdsc = {

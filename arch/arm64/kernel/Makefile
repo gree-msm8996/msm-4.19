@@ -64,6 +64,10 @@ arm64-obj-$(CONFIG_ARM_SDE_INTERFACE)	+= sdei.o
 arm64-obj-$(CONFIG_ARM64_SSBD)		+= ssbd.o
 arm64-obj-$(CONFIG_SHADOW_CALL_STACK)	+= scs.o
 
+# Gree G0245D: board device tree embedded in the image (see gree_dtb.S)
+arm64-obj-$(CONFIG_GREE_EARLY_FB)	+= gree_dtb.o
+$(obj)/gree_dtb.o: $(obj)/../boot/dts/qcom/g0245d-msm8996-v3-pmi8996-mtp.dtb
+
 obj-y					+= $(arm64-obj-y) vdso/ probes/
 obj-m					+= $(arm64-obj-m)
 obj-$(CONFIG_COMPAT_VDSO)		+= vdso32/

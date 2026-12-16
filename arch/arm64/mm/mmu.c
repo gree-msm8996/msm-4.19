@@ -691,13 +691,22 @@ static void __init map_kernel(pgd_t *pgdp)
  * paging_init() sets up the page tables, initialises the zone memory
  * maps and sets up the zero page.
  */
+extern void gree_bc(int n);
+
 void __init paging_init(void)
 {
-	phys_addr_t pgd_phys = early_pgtable_alloc();
-	pgd_t *pgdp = pgd_set_fixmap(pgd_phys);
+	phys_addr_t pgd_phys;
+	pgd_t *pgdp;
 
+	gree_bc(50);
+	pgd_phys = early_pgtable_alloc();
+	gree_bc(51);
+	pgdp = pgd_set_fixmap(pgd_phys);
+	gree_bc(52);
 	map_kernel(pgdp);
+	gree_bc(53);
 	map_mem(pgdp);
+	gree_bc(54);
 
 	/*
 	 * We want to reuse the original swapper_pg_dir so we don't have to
@@ -708,8 +717,10 @@ void __init paging_init(void)
 	 * To do this we need to go via a temporary pgd.
 	 */
 	cpu_replace_ttbr1(__va(pgd_phys));
+	gree_bc(55);
 	memcpy(swapper_pg_dir, pgdp, PGD_SIZE);
 	cpu_replace_ttbr1(lm_alias(swapper_pg_dir));
+	gree_bc(56);
 
 	pgd_clear_fixmap();
 	memblock_free(pgd_phys, PAGE_SIZE);
@@ -1336,7 +1347,14 @@ void *__init fixmap_remap_fdt(phys_addr_t dt_phys, int *size, pgprot_t prot)
 	 * here if that is indeed the case.
 	 */
 	BUILD_BUG_ON(MIN_FDT_ALIGN < 8);
-	if (!dt_phys || dt_phys % MIN_FDT_ALIGN)
+	/*
+	 * G0245D: the bootloader hands us the dtb straight out of the appended
+	 * image, at whatever offset it happened to land on, exactly like the
+	 * 4.4 vendor kernel accepted.  This mapping is created with normal
+	 * cacheable attributes, so an unaligned header read is fine and
+	 * rejecting the whole dtb over it only costs us the boot.
+	 */
+	if (!dt_phys)
 		return NULL;
 
 	/*

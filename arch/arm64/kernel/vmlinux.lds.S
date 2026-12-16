@@ -261,9 +261,11 @@ SECTIONS
 
 	HEAD_SYMBOLS
 
-	.bss : {			/* bss segment		*/
-         RTIC_BSS
-	}
+	/* g0245d: .bss.rtic is merged into .bss by BSS() in
+	 * include/asm-generic/vmlinux.lds.h.  A second output section
+	 * named .bss here made binutils 2.40 place .bss.rtic at address 0,
+	 * which breaks ADRP relocations from .text (R_AARCH64_ADR_PREL_PG_HI21).
+	 */
 }
 
 /*

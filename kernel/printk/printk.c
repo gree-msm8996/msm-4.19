@@ -38,6 +38,7 @@
 #include <linux/kmsg_dump.h>
 #include <linux/syslog.h>
 #include <linux/cpu.h>
+#include <asm/cacheflush.h>
 #include <linux/rculist.h>
 #include <linux/poll.h>
 #include <linux/irq_work.h>
@@ -48,6 +49,7 @@
 #include <linux/sched/task_stack.h>
 
 #include <linux/uaccess.h>
+#include <linux/gree_efb.h>
 #include <asm/sections.h>
 
 #include <trace/events/initcall.h>
@@ -1621,9 +1623,12 @@ static bool console_waiter;
  */
 static void console_lock_spinning_enable(void)
 {
+	gree_efb_dbg_mark(51, 1, 0);
 	raw_spin_lock(&console_owner_lock);
+	gree_efb_dbg_mark(52, 1, 0);
 	console_owner = current;
 	raw_spin_unlock(&console_owner_lock);
+	gree_efb_dbg_mark(53, 1, 0);
 
 	/* The waiter may spin on us after setting console_owner */
 	spin_acquire(&console_owner_dep_map, 0, 0, _THIS_IP_);
@@ -1648,10 +1653,13 @@ static int console_lock_spinning_disable_and_check(void)
 {
 	int waiter;
 
+	gree_efb_dbg_mark(54, 1, 0);
 	raw_spin_lock(&console_owner_lock);
+	gree_efb_dbg_mark(55, 1, 0);
 	waiter = READ_ONCE(console_waiter);
 	console_owner = NULL;
 	raw_spin_unlock(&console_owner_lock);
+	gree_efb_dbg_mark(56, waiter, 0);
 
 	if (!waiter) {
 		spin_release(&console_owner_dep_map, 1, _THIS_IP_);
@@ -1881,12 +1889,17 @@ int vprintk_store(int facility, int level,
 	char *text = textbuf;
 	size_t text_len;
 	enum log_flags lflags = 0;
+	int gs = (task_pid_nr(current) == 1) ? 32 : 36;
+
+	gree_efb_dbg_mark(gs + 0, (u64)(unsigned long)fmt, (u64)level);
+	gree_efb_dbg_mark(gs + 1, 1, (u64)(unsigned long)fmt);
 
 	/*
 	 * The printf needs to come first; we need the syslog
 	 * prefix which might be passed-in as a parameter.
 	 */
 	text_len = vscnprintf(text, sizeof(textbuf), fmt, args);
+	gree_efb_dbg_mark(gs + 2, (u64)text_len, (u64)(unsigned long)fmt);
 
 	/* mark and strip a trailing newline */
 	if (text_len && text[text_len-1] == '\n') {
@@ -1922,8 +1935,12 @@ int vprintk_store(int facility, int level,
 	if (dict)
 		lflags |= LOG_PREFIX|LOG_NEWLINE;
 
-	return log_output(facility, level, lflags,
+	{
+		int r = log_output(facility, level, lflags,
 			  dict, dictlen, text, text_len);
+		gree_efb_dbg_mark(gs + 3, (u64)(s64)r, (u64)(unsigned long)fmt);
+		return r;
+	}
 }
 
 asmlinkage int vprintk_emit(int facility, int level,
@@ -1943,33 +1960,59 @@ asmlinkage int vprintk_emit(int facility, int level,
 	boot_delay_msec(level);
 	printk_delay();
 
+	{
+		int gb = (task_pid_nr(current) == 1) ? 24 : 28;
+		gree_efb_dbg_mark(gb + 0, (u64)(unsigned long)fmt, (u64)level);
+		__clean_dcache_area_poc(&logbuf_lock, sizeof(logbuf_lock));
+	}
 	/* This stops the holder of console_sem just where we want him */
 	logbuf_lock_irqsave(flags);
+	gree_efb_dbg_mark(((task_pid_nr(current) == 1) ? 24 : 28) + 1, 1, (u64)(unsigned long)fmt);
 	curr_log_seq = log_next_seq;
 	printed_len = vprintk_store(facility, level, dict, dictlen, fmt, args);
+	gree_efb_dbg_mark(((task_pid_nr(current) == 1) ? 24 : 28) + 2, (u64)(unsigned long)printed_len, (u64)(unsigned long)fmt);
 	pending_output = (curr_log_seq != log_next_seq);
 	logbuf_unlock_irqrestore(flags);
+	gree_efb_dbg_mark(((task_pid_nr(current) == 1) ? 24 : 28) + 3, (u64)pending_output, (u64)(unsigned long)fmt);
 
+	{
+		int gb = (task_pid_nr(current) == 1) ? 8 : 16;
+		u64 gf = (u64)(unsigned long)fmt;
+		gree_efb_dbg_mark(gb + 0, pending_output, gf);
+	}
 	/* If called from the scheduler, we can not call up(). */
 	if (!in_sched && pending_output) {
+		int gb = (task_pid_nr(current) == 1) ? 8 : 16;
+		u64 gf = (u64)(unsigned long)fmt;
 		/*
 		 * Disable preemption to avoid being preempted while holding
 		 * console_sem which would prevent anyone from printing to
 		 * console
 		 */
 		preempt_disable();
+		gree_efb_dbg_mark(gb + 1, 0, gf);
 		/*
 		 * Try to acquire and then immediately release the console
 		 * semaphore.  The release will print out buffers and wake up
 		 * /dev/kmsg and syslog() users.
 		 */
-		if (console_trylock_spinning())
+		if (console_trylock_spinning()) {
+			gree_efb_dbg_mark(gb + 2, 1, gf);
 			console_unlock();
+			gree_efb_dbg_mark(gb + 3, 1, gf);
+		} else {
+			gree_efb_dbg_mark(gb + 2, 0, gf);
+		}
+		gree_efb_dbg_mark(gb + 4, 1, gf);
 		preempt_enable();
+		gree_efb_dbg_mark(gb + 5, 1, gf);
 	}
 
-	if (pending_output)
+	if (pending_output) {
+		gree_efb_dbg_mark(((task_pid_nr(current) == 1) ? 8 : 16) + 6, 1, (u64)(unsigned long)fmt);
 		wake_up_klogd();
+		gree_efb_dbg_mark(((task_pid_nr(current) == 1) ? 8 : 16) + 7, 1, (u64)(unsigned long)fmt);
+	}
 	return printed_len;
 }
 EXPORT_SYMBOL(vprintk_emit);
@@ -2363,6 +2406,7 @@ void console_unlock(void)
 	unsigned long flags;
 	bool do_cond_resched, retry;
 
+	gree_efb_dbg_mark(40, console_seq, log_next_seq);
 	if (console_suspended) {
 		up_console_sem();
 		return;
@@ -2403,7 +2447,9 @@ again:
 		size_t len;
 
 		printk_safe_enter_irqsave(flags);
+		gree_efb_dbg_mark(41, console_seq, log_next_seq);
 		raw_spin_lock(&logbuf_lock);
+		gree_efb_dbg_mark(42, console_seq, log_next_seq);
 		if (console_seq < log_first_seq) {
 			len = sprintf(text,
 				      "** %llu printk messages dropped **\n",
@@ -2441,6 +2487,7 @@ skip:
 				console_msg_format & MSG_FORMAT_SYSLOG,
 				text + len,
 				sizeof(text) - len);
+		gree_efb_dbg_mark(43, len, msg->text_len);
 		if (nr_ext_console_drivers) {
 			ext_len = msg_print_ext_header(ext_text,
 						sizeof(ext_text),
@@ -2452,7 +2499,9 @@ skip:
 		}
 		console_idx = log_next(console_idx);
 		console_seq++;
+		gree_efb_dbg_mark(44, console_seq, log_next_seq);
 		raw_spin_unlock(&logbuf_lock);
+		gree_efb_dbg_mark(45, 1, 0);
 
 		/*
 		 * While actively printing out messages, if another printk()
@@ -2461,27 +2510,34 @@ skip:
 		 * waiter waiting to take over.
 		 */
 		console_lock_spinning_enable();
+		gree_efb_dbg_mark(46, 1, 0);
 
 		stop_critical_timings();	/* don't trace print latency */
 		call_console_drivers(ext_text, ext_len, text, len);
 		start_critical_timings();
+		gree_efb_dbg_mark(47, 1, 0);
 
 		if (console_lock_spinning_disable_and_check()) {
+			gree_efb_dbg_mark(48, 1, 0);
 			printk_safe_exit_irqrestore(flags);
 			return;
 		}
+		gree_efb_dbg_mark(48, 0, 0);
 
 		printk_safe_exit_irqrestore(flags);
+		gree_efb_dbg_mark(49, 1, 0);
 
 		if (do_cond_resched)
 			cond_resched();
 	}
 
+	gree_efb_dbg_mark(50, console_seq, log_next_seq);
 	console_locked = 0;
 
 	raw_spin_unlock(&logbuf_lock);
 
 	up_console_sem();
+	gree_efb_dbg_mark(57, 1, 0);
 
 	/*
 	 * Someone could have filled up the buffer again, so re-check if there's
@@ -2493,9 +2549,11 @@ skip:
 	retry = console_seq != log_next_seq;
 	raw_spin_unlock(&logbuf_lock);
 	printk_safe_exit_irqrestore(flags);
+	gree_efb_dbg_mark(58, retry, console_seq);
 
 	if (retry && console_trylock())
 		goto again;
+	gree_efb_dbg_mark(59, 1, 0);
 }
 EXPORT_SYMBOL(console_unlock);
 

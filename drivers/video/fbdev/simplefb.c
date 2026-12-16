@@ -26,12 +26,15 @@
 #include <linux/module.h>
 #include <linux/platform_data/simplefb.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
+#include <linux/delay.h>
 #include <linux/clk.h>
 #include <linux/of.h>
 #include <linux/of_clk.h>
 #include <linux/of_platform.h>
 #include <linux/parser.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 static const struct fb_fix_screeninfo simplefb_fix = {
 	.id		= "simple",
@@ -407,6 +410,118 @@ static void simplefb_regulators_enable(struct simplefb_par *par,
 static void simplefb_regulators_destroy(struct simplefb_par *par) { }
 #endif
 
+static void gree_mdp_dump(void);
+
+static void gree_edl_work(struct work_struct *work)
+{
+	gree_mdp_dump();
+	pr_info("GREEEDL auto reboot to edl\n");
+	kernel_restart("edl");
+}
+static DECLARE_DELAYED_WORK(gree_edl_dwork, gree_edl_work);
+
+static void gree_mdp_dump(void)
+{
+	static const u32 poffs[] = {
+		0x5000, 0x7000, 0x9000, 0xb000,
+		0x15000, 0x17000, 0x19000, 0x1b000,
+		0x25000, 0x27000, 0x35000, 0x37000,
+	};
+	static const u32 loffs[] = { 0x45000, 0x46000, 0x47000, 0x4a000 };
+	void __iomem *b;
+	int i;
+
+	b = ioremap(0x900000, 0x80000);
+	if (!b)
+		return;
+	for (i = 0; i < ARRAY_SIZE(poffs); i++) {
+		void __iomem *p = b + poffs[i];
+		u32 sz = readl_relaxed(p + 0x00);
+		u32 addr = readl_relaxed(p + 0x14);
+		if (!sz && !addr)
+			continue;
+		pr_info("GREEMDP PIPE%x sz=%x img=%x xy=%x osz=%x oxy=%x addr=%x stride=%x fmt=%x unpack=%x op=%x fetch=%x\n",
+			poffs[i], sz, readl_relaxed(p + 0x04),
+			readl_relaxed(p + 0x08), readl_relaxed(p + 0x0c),
+			readl_relaxed(p + 0x10), addr,
+			readl_relaxed(p + 0x24), readl_relaxed(p + 0x30),
+			readl_relaxed(p + 0x34), readl_relaxed(p + 0x38),
+			readl_relaxed(p + 0x48));
+	}
+	for (i = 0; i < ARRAY_SIZE(loffs); i++) {
+		void __iomem *m = b + loffs[i];
+		u32 op = readl_relaxed(m + 0x00);
+		u32 osz = readl_relaxed(m + 0x04);
+		if (!op && !osz)
+			continue;
+		pr_info("GREEMDP LM%x op=%x osz=%x st0=%x/%x/%x st1=%x/%x/%x st2=%x/%x/%x\n",
+			loffs[i], op, osz,
+			readl_relaxed(m + 0x20), readl_relaxed(m + 0x24),
+			readl_relaxed(m + 0x28),
+			readl_relaxed(m + 0x50), readl_relaxed(m + 0x54),
+			readl_relaxed(m + 0x58),
+			readl_relaxed(m + 0x80), readl_relaxed(m + 0x84),
+			readl_relaxed(m + 0x88));
+	}
+	iounmap(b);
+}
+
+/*
+ * LK 用 VIG0 + RGB888(24bpp, stride=3240, base=0x83400000) 扫描 splash，
+ * 而 simple-framebuffer 暴露给 TWRP 的是 RGBA8888(32bpp, stride=4320)。
+ * 直接重编程 VIG0 的格式/stride/opmode，并向 CTL0 写 flush 提交影子寄存器。
+ * 这些寄存器值由 v68 的 GREEMDP dump 与 LK mdp5 驱动源码交叉确认。
+ */
+static void gree_mdp_set_rgba8888(void)
+{
+	void __iomem *b;
+	static const u32 poffs[] = {
+		0x5000, 0x7000, 0x9000, 0xb000,
+		0x15000, 0x17000, 0x19000, 0x1b000,
+		0x25000, 0x27000, 0x35000, 0x37000,
+	};
+	int i;
+
+	b = ioremap(0x900000, 0x80000);
+	if (!b)
+		return;
+	for (i = 0; i < ARRAY_SIZE(poffs); i++) {
+		void __iomem *p = b + poffs[i];
+		u32 sz = readl_relaxed(p + 0x00);
+		u32 addr = readl_relaxed(p + 0x14);
+		if (!sz && !addr)
+			continue;
+		pr_info("GREEFFIX pipe%x old fmt=%x unpack=%x stride=%x addr=%x\n",
+			poffs[i], readl_relaxed(p + 0x30),
+			readl_relaxed(p + 0x34), readl_relaxed(p + 0x24), addr);
+		/* only rewrite the active splash pipe */
+		writel_relaxed(0x83400000, p + 0x14);
+		writel_relaxed(4320, p + 0x24);
+		writel_relaxed(0x000236ff, p + 0x30); /* RGBA8888 32bpp */
+		writel_relaxed(0x03010002, p + 0x34); /* R,G,B,A */
+		writel_relaxed(0x00000000, p + 0x38); /* no pixel-ext/scaler */
+	}
+	/* make SSPP writes visible before CTL flush */
+	wmb();
+	/* CTL0 flush: VIG0 | LM0 | CTL | INTF, same mask LK uses on 8996 */
+	writel_relaxed(0x40022041, b + 0x2000 + 0x18);
+	readl_relaxed(b + 0x2000 + 0x18);
+	/* verify */
+	for (i = 0; i < ARRAY_SIZE(poffs); i++) {
+		void __iomem *p = b + poffs[i];
+		u32 sz = readl_relaxed(p + 0x00);
+		u32 addr = readl_relaxed(p + 0x14);
+		if (!sz && !addr)
+			continue;
+		pr_info("GREEFFIX pipe%x new fmt=%x unpack=%x stride=%x op=%x\n",
+			poffs[i], readl_relaxed(p + 0x30),
+			readl_relaxed(p + 0x34), readl_relaxed(p + 0x24),
+			readl_relaxed(p + 0x38));
+	}
+	iounmap(b);
+	mdelay(50);
+}
+
 static int simplefb_probe(struct platform_device *pdev)
 {
 	int ret;
@@ -440,6 +555,9 @@ static int simplefb_probe(struct platform_device *pdev)
 
 	par = info->par;
 
+	gree_mdp_dump();
+	gree_mdp_set_rgba8888();
+
 	info->fix = simplefb_fix;
 	info->fix.smem_start = mem->start;
 	info->fix.smem_len = resource_size(mem);
@@ -466,6 +584,9 @@ static int simplefb_probe(struct platform_device *pdev)
 
 	info->fbops = &simplefb_ops;
 	info->flags = FBINFO_DEFAULT | FBINFO_MISC_FIRMWARE;
+	/* Map the reserved splash RAM non-cacheable (WC/NC): MDP reads DRAM
+	 * directly, and the linear map alias is cacheable.  arm64 ioremap.c
+	 * allows PROT_NORMAL_NC on pfn_valid RAM for this purpose. */
 	info->screen_base = ioremap_wc(info->fix.smem_start,
 				       info->fix.smem_len);
 	if (!info->screen_base) {
@@ -500,6 +621,8 @@ static int simplefb_probe(struct platform_device *pdev)
 	}
 
 	dev_info(&pdev->dev, "fb%d: simplefb registered!\n", info->node);
+
+	schedule_delayed_work(&gree_edl_dwork, msecs_to_jiffies(26000));
 
 	return 0;
 
